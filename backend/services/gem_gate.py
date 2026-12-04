@@ -41,6 +41,27 @@ def plan_fixed(stone_no: str) -> bool:
     p = latest_plan(stone_no)
     return bool(p and p.get("status") == "正式切向")
 
+def rough_openable(stone_no: str) -> dict[str, Any]:
+    """粗磨开磨口径（正式集合单轨）：只认正式切向、同规划无占轨现行粗磨。
+
+    试切影不得被判可开磨；试切与粗磨中不得并排。
+    """
+    reasons: list[str] = []
+    s = latest_stone(stone_no)
+    if not s:
+        return {"openable": False, "reject_reasons": ["原石号不存在"], "stone_no": stone_no}
+    if s.get("status") != "已点收":
+        reasons.append("原石仍待点收")
+    p = latest_plan(stone_no)
+    if not p:
+        reasons.append("尚无切向规划")
+    elif p.get("status") != "正式切向":
+        reasons.append("切向仍为试切，禁开粗磨")
+    r = latest_rough(stone_no)
+    if r and r.get("status") in ("待开磨", "粗磨中"):
+        reasons.append(f"同号粗磨已占轨（{r.get('status')}），不得叠开")
+    return {"openable": not reasons, "reject_reasons": reasons, "stone_no": stone_no}
+
 def rough_done(stone_no: str) -> bool:
     r = latest_rough(stone_no)
     return bool(r and r.get("status") == "粗磨完工")
@@ -189,7 +210,7 @@ def gem_report(stone_no: str) -> dict[str, Any]:
 def self_check() -> dict[str, Any]:
     return {
         "helpers": [
-            "stone_ready", "plan_fixed", "rough_done", "facet_aligned",
+            "stone_ready", "plan_fixed", "rough_openable", "rough_done", "facet_aligned",
             "clarity_pass", "carat_done", "mount_issued", "explain_blockers", "can_seal_cert",
         ],
     }

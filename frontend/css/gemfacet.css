@@ -121,6 +121,17 @@ table.data th, table.data td {
 .st-ok { color: var(--ok); font-weight: 600; }
 .st-warn { color: var(--warn); font-weight: 600; }
 .st-bad { color: var(--bad); font-weight: 600; }
+.chip {
+  display: inline-block;
+  padding: 0.1rem 0.45rem;
+  margin: 0.05rem 0.2rem 0.05rem 0;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+.chip-bad { color: var(--bad); border-color: var(--bad); }
+.chip-ok { color: var(--ok); border-color: var(--ok); }
 .flash {
   background: #3a1a2a;
   border: 1px solid var(--bad);

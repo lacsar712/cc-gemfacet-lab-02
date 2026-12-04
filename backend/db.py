@@ -9,8 +9,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-DATA_DIR = Path(os.environ.get("GEMFACET_DATA", "/data"))
-DB_PATH = DATA_DIR / "gemfacet.sqlite3"
+def _data_dir() -> Path:
+    # 惰性读取，便于测试用 GEMFACET_DATA 重定向到临时目录（Docker 默认仍为 /data）。
+    return Path(os.environ.get("GEMFACET_DATA", "/data"))
+
+
+def _db_path() -> Path:
+    return _data_dir() / "gemfacet.sqlite3"
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS stone_intake (
@@ -112,6 +117,11 @@ CREATE TABLE IF NOT EXISTS audit_trail (
     actor TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+-- 粗磨单轨：同一规划号只允许一条「待开磨/粗磨中」现行轨，
+-- 完工后落归档，不占轨；试切影不得与粗磨轨并排。
+CREATE UNIQUE INDEX IF NOT EXISTS rough_grind_active_plan_ux
+ON rough_grind(plan_no)
+WHERE status IN ('待开磨', '粗磨中');
 """
 
 BUSINESS_TABLES = (
@@ -123,16 +133,19 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 def ensure_db() -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(DB_PATH) as conn:
+    data_dir = _data_dir()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(data_dir / "gemfacet.sqlite3") as conn:
         conn.executescript(SCHEMA_SQL)
         conn.commit()
 
 @contextmanager
 def connect() -> Iterator[sqlite3.Connection]:
     ensure_db()
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(_db_path(), timeout=5.0)
     conn.row_factory = sqlite3.Row
+    # 并发抢磨时让后到者等待先到者的写事务，而不是立刻抛 locked。
+    conn.execute("PRAGMA busy_timeout=5000")
     try:
         yield conn
     finally:
@@ -167,7 +180,7 @@ def recent_audit(limit: int = 30) -> list[dict[str, Any]]:
 def health_snapshot() -> dict[str, Any]:
     return {
         "ok": True,
-        "db": str(DB_PATH),
+        "db": str(_db_path()),
         "counts": {t: count_table(t) for t in BUSINESS_TABLES},
         "hist": {t: table_status_histogram(t) for t in BUSINESS_TABLES},
         "chain": "stone→plan→rough→facet→clarity→carat→mount→cert",

@@ -165,6 +165,9 @@ class ApiRoot:
         if path == "gem/self" and method == "GET":
             _user()
             return _json(gem_gate.self_check())
+        if path == "roughs/open-board" and method == "GET":
+            _user()
+            return _json(rough_svc.open_board())
         if len(segments) >= 3 and segments[0] == "stone" and segments[2] == "cross" and method == "GET":
             stone_no = segments[1]
             _user()

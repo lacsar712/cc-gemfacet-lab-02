@@ -2,9 +2,13 @@
 """宝石切磨鉴证台 · 粗磨台（宝石切磨主链，非渥堆/轧染/矿样同骨）。"""
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
 
 from db import audit, connect, now_iso
+from services import gem_gate
+
+ACTIVE_STATUS = ("待开磨", "粗磨中")
 
 
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
@@ -36,6 +40,17 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
         raise ValueError("status不能为空")
     data["grit"] = float(data["grit"])
 
+    # 开磨闸：只拦试切（正式集合单轨口径）。
+    # 试切未定档禁开粗磨；同规划已有占轨粗磨也禁叠开。
+    gate = gem_gate.rough_openable(str(data["stone_no"]))
+    plan = _plan_by_no(str(data["plan_no"]))
+    if not plan:
+        raise ValueError(f"规划号 {data['plan_no']} 不存在，禁开粗磨")
+    if plan.get("stone_no") != data["stone_no"]:
+        raise ValueError("规划号与原石号对不上，禁开粗磨")
+    if not gate["openable"]:
+        raise ValueError("粗磨开磨被拒：" + "；".join(gate["reject_reasons"]))
+
     data["created_at"] = now_iso()
     data["updated_at"] = now_iso()
     if 'actor' in ['rough_no', 'stone_no', 'plan_no', 'grit', 'status', 'note', 'actor', 'created_at', 'updated_at']:
@@ -43,18 +58,62 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     cols = ['rough_no', 'stone_no', 'plan_no', 'grit', 'status', 'note', 'actor', 'created_at', 'updated_at']
     values = [data.get(c) for c in cols]
     ph = ", ".join("?" for _ in cols)
-    with connect() as conn:
-        cur = conn.execute(
-            "INSERT INTO rough_grind (" + ", ".join(cols) + ") VALUES (" + ph + ")",
-            values,
-        )
-        conn.commit()
-        item_id = int(cur.lastrowid)
+    try:
+        with connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO rough_grind (" + ", ".join(cols) + ") VALUES (" + ph + ")",
+                values,
+            )
+            conn.commit()
+            item_id = int(cur.lastrowid)
+    except sqlite3.IntegrityError as exc:
+        # 部分唯一索引兜底：并发抢磨时后到者在此被单轨约束拦下。
+        raise ValueError("粗磨开磨被拒：同号粗磨已占轨，不得叠开第二条粗磨中") from exc
     audit("rough_grind", item_id, "create", "粗磨台写入", actor)
     item = get_item(item_id)
     if not item:
         raise ValueError("写入后读取失败")
     return item
+
+
+def _plan_by_no(plan_no: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        r = conn.execute("SELECT * FROM cut_plan WHERE plan_no=? ORDER BY id DESC LIMIT 1", (plan_no,)).fetchone()
+    return dict(r) if r else None
+
+
+def open_board(limit: int = 200) -> dict[str, Any]:
+    """粗磨对账芯片：逐规划号给可开磨灯与拒因，试切影一律红灯，杜绝假绿。"""
+    with connect() as conn:
+        plan_rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM cut_plan ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()]
+        active_rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM rough_grind WHERE status IN (?, ?) ORDER BY id DESC",
+            ACTIVE_STATUS,
+        ).fetchall()]
+    occupied = {r["plan_no"]: r for r in active_rows}
+    items: list[dict[str, Any]] = []
+    for p in plan_rows:
+        stone_no = str(p["stone_no"])
+        gate = gem_gate.rough_openable(stone_no)
+        rail = occupied.get(p["plan_no"])
+        reject_reasons = list(gate["reject_reasons"])
+        if rail and not any("占轨" in x for x in reject_reasons):
+            reject_reasons.append(f"同号粗磨已占轨（{rail.get('status')}），不得叠开")
+        items.append({
+            "plan_no": p["plan_no"],
+            "stone_no": stone_no,
+            "plan_status": p["status"],
+            "openable": not reject_reasons,
+            "reject_reasons": reject_reasons,
+            "active_rough_no": rail["rough_no"] if rail else None,
+        })
+    return {
+        "title": "粗磨开磨对账",
+        "items": items,
+        "note": "只拦试切禁开粗磨；试切未定档不进可开磨列；同号粗磨单轨。",
+    }
 
 
 def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:

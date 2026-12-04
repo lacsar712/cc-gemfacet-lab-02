@@ -63,6 +63,17 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     old = get_item(item_id)
     if not old:
         raise ValueError("记录不存在")
+    # 定档灯防回退：正式切向已被粗磨现行轨引用时，不得退回试切，
+    # 否则试切影会与粗磨中并排、粗磨边与工艺档对不上。
+    if old.get("status") == "正式切向" and status == "试切":
+        with connect() as conn:
+            occupied = conn.execute(
+                "SELECT COUNT(*) AS c FROM rough_grind "
+                "WHERE plan_no=? AND status IN ('待开磨','粗磨中')",
+                (old.get("plan_no"),),
+            ).fetchone()["c"]
+        if int(occupied) > 0:
+            raise ValueError("规划已挂粗磨现行轨，禁回退试切；须先结清粗磨轨")
     with connect() as conn:
         conn.execute(
             "UPDATE cut_plan SET status=?, updated_at=? WHERE id=?",
